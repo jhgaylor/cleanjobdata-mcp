@@ -4,9 +4,12 @@ from typing import Any, Dict, List, Optional
 import requests
 from mcp.server import MCPServer
 
-mcp = MCPServer("CleanJobData")
+__version__ = "0.1.1"
+
+mcp = MCPServer("CleanJobData", version=__version__)
 
 CLEANJOBDATA_API_BASE = "https://api.cleanjobdata.com"
+REQUEST_TIMEOUT_SECONDS = 30
 
 
 def get_cleanjobdata_headers() -> Dict[str, str]:
@@ -117,6 +120,7 @@ def _search_jobs_logic(**kwargs) -> Dict[str, Any]:
         response = requests.get(
             f"{CLEANJOBDATA_API_BASE}/jobs",
             headers=get_cleanjobdata_headers(),
+            timeout=REQUEST_TIMEOUT_SECONDS,
             params=params,
         )
         response.raise_for_status()
@@ -195,6 +199,7 @@ def _get_job_logic(job_id: int) -> Dict[str, Any]:
         response = requests.get(
             f"{CLEANJOBDATA_API_BASE}/jobs/{job_id}",
             headers=get_cleanjobdata_headers(),
+            timeout=REQUEST_TIMEOUT_SECONDS,
         )
         response.raise_for_status()
         return response.json()
@@ -238,6 +243,7 @@ def _search_companies_logic(
         response = requests.get(
             f"{CLEANJOBDATA_API_BASE}/companies",
             headers=get_cleanjobdata_headers(),
+            timeout=REQUEST_TIMEOUT_SECONDS,
             params=params,
         )
         response.raise_for_status()
@@ -284,6 +290,7 @@ def _get_company_logic(company_id: str) -> Dict[str, Any]:
         response = requests.get(
             f"{CLEANJOBDATA_API_BASE}/companies/{company_id}",
             headers=get_cleanjobdata_headers(),
+            timeout=REQUEST_TIMEOUT_SECONDS,
         )
         response.raise_for_status()
         return response.json()
@@ -316,6 +323,7 @@ def _suggest_locations_logic(
         response = requests.get(
             f"{CLEANJOBDATA_API_BASE}/geo/suggest",
             headers=get_cleanjobdata_headers(),
+            timeout=REQUEST_TIMEOUT_SECONDS,
             params=params,
         )
         response.raise_for_status()

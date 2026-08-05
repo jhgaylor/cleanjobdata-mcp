@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "cleanjobdata-mcp"
-version = "0.1.0"
+dynamic = ["version"]
 description = "CleanJobData MCP Server"
 authors = [
     {name = "Jake Gaylor", email = "jhgaylor@gmail.com"},
@@ -29,7 +29,6 @@ dependencies = [
 [project.optional-dependencies]
 test = [
     "pytest >= 7.0",
-    "pytest-asyncio",
 ]
 dev = [
     "pyinstaller",
@@ -55,6 +54,9 @@ select = [
     "I",   # isort
     "B",   # flake8-bugbear
 ]
+
+[tool.hatch.version]
+path = "src/cleanjobdata_mcp/server.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/cleanjobdata_mcp"]

@@ -1,10 +1,8 @@
 """CleanJobData MCP Server package."""
 
-__version__ = "0.1.0"
+from cleanjobdata_mcp.server import __version__, main
 
-from cleanjobdata_mcp.server import main
-
-__all__ = ["main"]
+__all__ = ["__version__", "main"]
 
 if __name__ == "__main__":
     main()

@@ -2,6 +2,7 @@
 
 A Model Context Protocol (MCP) server providing tools to interact with the [CleanJobData](https://cleanjobdata.com) Job API.
 
+[![PyPI](https://img.shields.io/pypi/v/cleanjobdata-mcp)](https://pypi.org/project/cleanjobdata-mcp/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 ## Available MCP Interactions
