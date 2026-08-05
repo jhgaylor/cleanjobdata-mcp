@@ -1,24 +1,107 @@
 import os
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 import requests
 from mcp.server import MCPServer
+from mcp.server.mcpserver import Context
 
-__version__ = "0.1.1"
+__version__ = "0.2.0"
 
 mcp = MCPServer("CleanJobData", version=__version__)
 
-CLEANJOBDATA_API_BASE = "https://api.cleanjobdata.com"
+CLEANJOBDATA_API_BASE = os.getenv("CLEANJOBDATA_API_BASE", "https://api.cleanjobdata.com")
 REQUEST_TIMEOUT_SECONDS = 30
 
+# Header a remote client uses to pass its own CleanJobData key. `Authorization:
+# Bearer <key>` works too, for clients that only expose that one header.
+API_KEY_HEADER = "x-cleanjobdata-api-key"
 
-def get_cleanjobdata_headers() -> Dict[str, str]:
-    """Get headers for CleanJobData API requests."""
+# Reused across tool calls so a hosted server keeps connections to the
+# CleanJobData API alive instead of re-handshaking TLS on every request.
+_SESSION = requests.Session()
+_SESSION.mount(
+    "https://",
+    requests.adapters.HTTPAdapter(pool_connections=10, pool_maxsize=50),
+)
+
+
+class MissingAPIKeyError(RuntimeError):
+    """A request arrived over HTTP without a CleanJobData key to act on."""
+
+
+def _env_fallback_allowed() -> bool:
+    """Whether HTTP requests may fall back to the server's own API key.
+
+    Off by default: on a shared server, silently serving a user who forgot
+    their header on the operator's key bills the wrong account.
+    """
+    return os.getenv("CLEANJOBDATA_ALLOW_ENV_KEY_FALLBACK", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def extract_api_key(headers: Optional[Mapping[str, str]]) -> Optional[str]:
+    """Pull a CleanJobData API key out of a request's HTTP headers."""
+    if not headers:
+        return None
+    lookup = {str(k).lower(): v for k, v in headers.items()}
+    key = (lookup.get(API_KEY_HEADER) or "").strip()
+    if key:
+        return key
+    scheme, _, value = (lookup.get("authorization") or "").partition(" ")
+    if scheme.lower() == "bearer" and value.strip():
+        return value.strip()
+    return None
+
+
+def _request_headers(ctx: Optional[Context]) -> Optional[Mapping[str, str]]:
+    """Headers for the in-flight request, or None when there is no HTTP request."""
+    if ctx is None:
+        return None
+    try:
+        return ctx.headers
+    except Exception:
+        return None
+
+
+def resolve_api_key(ctx: Optional[Context] = None) -> Optional[str]:
+    """Pick the CleanJobData API key for the request being served.
+
+    Over HTTP the key comes from the caller's own headers, so one server can
+    serve many users on their own keys. Over stdio (no headers) it comes from
+    CLEANJOBDATA_API_KEY, as it always has.
+    """
+    headers = _request_headers(ctx)
+    if headers is not None:
+        key = extract_api_key(headers)
+        if key:
+            return key
+        if not _env_fallback_allowed():
+            raise MissingAPIKeyError(
+                "No CleanJobData API key on this request. Send your key as "
+                f"'Authorization: Bearer <key>' or '{API_KEY_HEADER}: <key>'. "
+                "Get one at https://cleanjobdata.com."
+            )
+    return os.getenv("CLEANJOBDATA_API_KEY") or None
+
+
+def get_cleanjobdata_headers(api_key: Optional[str] = None) -> Dict[str, str]:
+    """Build headers for a CleanJobData API request."""
     headers = {"Content-Type": "application/json"}
-    api_key = os.getenv("CLEANJOBDATA_API_KEY")
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     return headers
+
+
+@mcp.custom_route("/healthz", methods=["GET"])
+async def healthz(_request):
+    """Unauthenticated liveness probe for container orchestrators."""
+    from starlette.responses import JSONResponse
+
+    return JSONResponse({"status": "ok", "version": __version__})
 
 
 def _csv(values: List[Any]) -> str:
@@ -36,6 +119,15 @@ def _error_payload(e: requests.exceptions.RequestException) -> Dict[str, Any]:
     if response is not None and response.text:
         payload["detail"] = response.text
     return payload
+
+
+def _get(path: str, api_key: Optional[str], params: Optional[Dict[str, Any]] = None):
+    return _SESSION.get(
+        f"{CLEANJOBDATA_API_BASE}{path}",
+        headers=get_cleanjobdata_headers(api_key),
+        timeout=REQUEST_TIMEOUT_SECONDS,
+        params=params,
+    )
 
 
 def build_job_search_params(
@@ -113,16 +205,11 @@ def build_job_search_params(
     return params
 
 
-def _search_jobs_logic(**kwargs) -> Dict[str, Any]:
+def _search_jobs_logic(api_key: Optional[str] = None, **kwargs) -> Dict[str, Any]:
     """Internal logic for searching jobs via the CleanJobData API."""
     try:
         params = build_job_search_params(**kwargs)
-        response = requests.get(
-            f"{CLEANJOBDATA_API_BASE}/jobs",
-            headers=get_cleanjobdata_headers(),
-            timeout=REQUEST_TIMEOUT_SECONDS,
-            params=params,
-        )
+        response = _get("/jobs", api_key, params)
         response.raise_for_status()
         return response.json()
     except requests.exceptions.RequestException as e:
@@ -155,6 +242,7 @@ def search_jobs(
     limit: Optional[int] = 20,
     cursor: Optional[str] = None,
     count: Optional[bool] = None,
+    ctx: Optional[Context] = None,
 ) -> Dict[str, Any]:
     """Search for jobs using the CleanJobData API
 
@@ -189,18 +277,14 @@ def search_jobs(
         cursor: Opaque pagination token from a previous response
         count: True to include the total job count in pagination (costs an extra query)
     """
-    args = locals()
-    return _search_jobs_logic(**args)
+    args = {k: v for k, v in locals().items() if k != "ctx"}
+    return _search_jobs_logic(api_key=resolve_api_key(ctx), **args)
 
 
-def _get_job_logic(job_id: int) -> Dict[str, Any]:
+def _get_job_logic(job_id: int, api_key: Optional[str] = None) -> Dict[str, Any]:
     """Internal logic for retrieving a specific job via the CleanJobData API."""
     try:
-        response = requests.get(
-            f"{CLEANJOBDATA_API_BASE}/jobs/{job_id}",
-            headers=get_cleanjobdata_headers(),
-            timeout=REQUEST_TIMEOUT_SECONDS,
-        )
+        response = _get(f"/jobs/{job_id}", api_key)
         response.raise_for_status()
         return response.json()
     except requests.exceptions.RequestException as e:
@@ -208,13 +292,13 @@ def _get_job_logic(job_id: int) -> Dict[str, Any]:
 
 
 @mcp.tool()
-def get_job(job_id: int) -> Dict[str, Any]:
+def get_job(job_id: int, ctx: Optional[Context] = None) -> Dict[str, Any]:
     """Get detailed information about a specific job, including its full description
 
     Args:
         job_id: The unique numeric identifier of the job
     """
-    return _get_job_logic(job_id=job_id)
+    return _get_job_logic(job_id=job_id, api_key=resolve_api_key(ctx))
 
 
 def _search_companies_logic(
@@ -224,6 +308,7 @@ def _search_companies_logic(
     active: Optional[bool] = None,
     limit: Optional[int] = None,
     offset: Optional[int] = None,
+    api_key: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Internal logic for searching companies via the CleanJobData API."""
     try:
@@ -240,12 +325,7 @@ def _search_companies_logic(
             params["limit"] = limit
         if offset is not None:
             params["offset"] = offset
-        response = requests.get(
-            f"{CLEANJOBDATA_API_BASE}/companies",
-            headers=get_cleanjobdata_headers(),
-            timeout=REQUEST_TIMEOUT_SECONDS,
-            params=params,
-        )
+        response = _get("/companies", api_key, params)
         response.raise_for_status()
         return response.json()
     except requests.exceptions.RequestException as e:
@@ -260,6 +340,7 @@ def search_companies(
     active: Optional[bool] = None,
     limit: Optional[int] = 20,
     offset: Optional[int] = None,
+    ctx: Optional[Context] = None,
 ) -> Dict[str, Any]:
     """Search for companies using the CleanJobData API
 
@@ -281,17 +362,14 @@ def search_companies(
         active=active,
         limit=limit,
         offset=offset,
+        api_key=resolve_api_key(ctx),
     )
 
 
-def _get_company_logic(company_id: str) -> Dict[str, Any]:
+def _get_company_logic(company_id: str, api_key: Optional[str] = None) -> Dict[str, Any]:
     """Internal logic for retrieving a specific company via the CleanJobData API."""
     try:
-        response = requests.get(
-            f"{CLEANJOBDATA_API_BASE}/companies/{company_id}",
-            headers=get_cleanjobdata_headers(),
-            timeout=REQUEST_TIMEOUT_SECONDS,
-        )
+        response = _get(f"/companies/{company_id}", api_key)
         response.raise_for_status()
         return response.json()
     except requests.exceptions.RequestException as e:
@@ -299,19 +377,20 @@ def _get_company_logic(company_id: str) -> Dict[str, Any]:
 
 
 @mcp.tool()
-def get_company(company_id: str) -> Dict[str, Any]:
+def get_company(company_id: str, ctx: Optional[Context] = None) -> Dict[str, Any]:
     """Get detailed information about a specific company, including enrichment data
 
     Args:
         company_id: The unique identifier of the company (employer_id)
     """
-    return _get_company_logic(company_id=company_id)
+    return _get_company_logic(company_id=company_id, api_key=resolve_api_key(ctx))
 
 
 def _suggest_locations_logic(
     query: str,
     kinds: Optional[List[str]] = None,
     limit: Optional[int] = None,
+    api_key: Optional[str] = None,
 ) -> Any:
     """Internal logic for geo autocomplete via the CleanJobData API."""
     try:
@@ -320,12 +399,7 @@ def _suggest_locations_logic(
             params["kinds"] = _csv(kinds)
         if limit is not None:
             params["limit"] = limit
-        response = requests.get(
-            f"{CLEANJOBDATA_API_BASE}/geo/suggest",
-            headers=get_cleanjobdata_headers(),
-            timeout=REQUEST_TIMEOUT_SECONDS,
-            params=params,
-        )
+        response = _get("/geo/suggest", api_key, params)
         response.raise_for_status()
         return response.json()
     except requests.exceptions.RequestException as e:
@@ -337,6 +411,7 @@ def suggest_locations(
     query: str,
     kinds: Optional[List[str]] = None,
     limit: Optional[int] = 10,
+    ctx: Optional[Context] = None,
 ) -> Any:
     """Look up city/state/country IDs by name for use in search_jobs filters
 
@@ -345,7 +420,9 @@ def suggest_locations(
         kinds: Location types to include: city, state, country (default all)
         limit: Maximum results to return (1-30)
     """
-    return _suggest_locations_logic(query=query, kinds=kinds, limit=limit)
+    return _suggest_locations_logic(
+        query=query, kinds=kinds, limit=limit, api_key=resolve_api_key(ctx)
+    )
 
 
 @mcp.prompt()
@@ -391,7 +468,9 @@ def create_candidate_profile(
 
 
 def main():
-    mcp.run()
+    from cleanjobdata_mcp.cli import main as cli_main
+
+    cli_main()
 
 
 if __name__ == "__main__":

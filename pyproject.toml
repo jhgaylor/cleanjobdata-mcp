@@ -24,6 +24,8 @@ classifiers = [
 dependencies = [
     "requests",
     "mcp[cli]>=2.0",
+    "starlette",
+    "uvicorn",
 ]
 
 [project.optional-dependencies]
@@ -40,7 +42,7 @@ Repository = "https://github.com/jhgaylor/cleanjobdata-mcp"
 "Bug Tracker" = "https://github.com/jhgaylor/cleanjobdata-mcp/issues"
 
 [project.scripts]
-cleanjobdata-mcp = "cleanjobdata_mcp:main"
+cleanjobdata-mcp = "cleanjobdata_mcp.cli:main"
 
 [tool.ruff]
 line-length = 100
