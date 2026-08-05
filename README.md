@@ -132,6 +132,21 @@ npx mcp-remote https://your-host.example.com/mcp --header "Authorization: Bearer
 
 ### Docker
 
+Prebuilt images are published to GitHub Container Registry for `linux/amd64` and `linux/arm64`:
+
+```bash
+docker run --rm -p 8000:8000 ghcr.io/jhgaylor/cleanjobdata-mcp:latest
+```
+
+| Tag | Points at |
+| --- | --- |
+| `latest` | The most recent release |
+| `0.2.0`, `0.2` | That specific release / its latest patch |
+| `edge` | The tip of `main` |
+| `sha-<short>` | A specific commit |
+
+Or build it yourself:
+
 ```bash
 docker build -t cleanjobdata-mcp .
 docker run --rm -p 8000:8000 cleanjobdata-mcp
